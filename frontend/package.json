@@ -1,5 +1,5 @@
 {
-  "name": "frontend",
+  "name": "notes-management-app",
   "version": "1.0.0",
   "main": "index.js",
   "dependencies": {
@@ -17,8 +17,7 @@
   "scripts": {
     "start": "expo start",
     "android": "expo start --android",
-    "ios": "expo start --ios",
-    "web": "expo start --web"
+    "ios": "expo start --ios"
   },
   "private": true
 }
