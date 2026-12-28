@@ -2,7 +2,7 @@
 
 A full-stack notes management application with an Expo React Native mobile client and an Express.js / MongoDB backend.
 
-> **Status:** Phase 1 — project initialization. The frontend template and backend skeleton are in place; note management features are not implemented yet.
+> **Status:** project initialization. The frontend template and backend skeleton are in place; note management features are not implemented yet.
 
 ## Tech Stack
 

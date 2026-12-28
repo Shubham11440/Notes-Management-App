@@ -26,7 +26,11 @@ export default function RootNavigator() {
         }}
       >
         <Stack.Screen name="Home" component={HomeScreen} />
-        <Stack.Screen name="Editor" component={EditorScreen} />
+        <Stack.Screen
+          name="Editor"
+          component={EditorScreen}
+          options={{ gestureEnabled: false }}
+        />
         <Stack.Screen name="Settings" component={SettingsScreen} />
       </Stack.Navigator>
     </NavigationContainer>
