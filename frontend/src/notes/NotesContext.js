@@ -2,13 +2,16 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
   DEFAULT_NOTE_COLOR,
   isValidNoteColor,
 } from './noteColors';
+import { loadNotes, saveNotes } from './noteStorage';
 
 const NotesContext = createContext(null);
 
@@ -26,6 +29,47 @@ function sanitizeColor(color) {
 
 export function NotesProvider({ children }) {
   const [notes, setNotes] = useState([]);
+  const [hydrated, setHydrated] = useState(false);
+  const [persistenceEnabled, setPersistenceEnabled] = useState(false);
+  const hydratedNotesRef = useRef(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    loadNotes()
+      .then(({ notes: storedNotes, ok }) => {
+        if (cancelled) {
+          return;
+        }
+        hydratedNotesRef.current = storedNotes;
+        setNotes(storedNotes);
+        setPersistenceEnabled(ok);
+        setHydrated(true);
+      })
+      .catch(() => {
+        if (cancelled) {
+          return;
+        }
+        hydratedNotesRef.current = [];
+        setNotes([]);
+        setPersistenceEnabled(false);
+        setHydrated(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated || !persistenceEnabled) {
+      return;
+    }
+    if (notes === hydratedNotesRef.current) {
+      return;
+    }
+    saveNotes(notes);
+  }, [hydrated, persistenceEnabled, notes]);
 
   const getNote = useCallback(
     (id) => notes.find((note) => note.id === id) || null,
@@ -111,6 +155,7 @@ export function NotesProvider({ children }) {
   const value = useMemo(
     () => ({
       notes,
+      isHydrated: hydrated,
       getNote,
       createNote,
       updateNote,
@@ -120,6 +165,7 @@ export function NotesProvider({ children }) {
     }),
     [
       notes,
+      hydrated,
       getNote,
       createNote,
       updateNote,
@@ -128,6 +174,10 @@ export function NotesProvider({ children }) {
       setNoteColor,
     ],
   );
+
+  if (!hydrated) {
+    return null;
+  }
 
   return (
     <NotesContext.Provider value={value}>{children}</NotesContext.Provider>
