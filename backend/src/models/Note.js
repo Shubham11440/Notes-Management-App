@@ -22,11 +22,18 @@ const noteSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    clientId: {
+      type: String,
+      trim: true,
+      maxlength: 128,
+    },
   },
   {
     timestamps: true,
   },
 );
+
+noteSchema.index({ clientId: 1 }, { unique: true, sparse: true });
 
 const Note = mongoose.model('Note', noteSchema);
 

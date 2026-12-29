@@ -9,6 +9,7 @@ if (!baseURL) {
 }
 
 const SUPPORTED_NOTE_FIELDS = ['title', 'body', 'color', 'pinned'];
+const SUPPORTED_CREATE_FIELDS = [...SUPPORTED_NOTE_FIELDS, 'clientId'];
 
 const apiClient = axios.create({
   baseURL,
@@ -26,14 +27,14 @@ function normalizeRemoteId(remoteId) {
   return encodeURIComponent(remoteId.trim());
 }
 
-function pickNoteFields(note) {
+function pickNoteFields(note, supportedFields = SUPPORTED_NOTE_FIELDS) {
   const payload = {};
 
   if (!note || typeof note !== 'object' || Array.isArray(note)) {
     return payload;
   }
 
-  SUPPORTED_NOTE_FIELDS.forEach((field) => {
+  supportedFields.forEach((field) => {
     if (
       Object.prototype.hasOwnProperty.call(note, field) &&
       note[field] !== undefined
@@ -89,7 +90,7 @@ export async function getNoteById(remoteId) {
 
 export async function createNote(note) {
   return requestData((client) =>
-    client.post('/api/notes', pickNoteFields(note)),
+    client.post('/api/notes', pickNoteFields(note, SUPPORTED_CREATE_FIELDS)),
   );
 }
 

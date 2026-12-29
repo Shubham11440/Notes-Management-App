@@ -7,13 +7,25 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  DEFAULT_NOTE_COLOR,
-  isValidNoteColor,
-} from './noteColors';
+import { AppState } from 'react-native';
+import { DEFAULT_NOTE_COLOR, isValidNoteColor } from './noteColors';
 import { loadNotes, saveNotes } from './noteStorage';
+import { createNoteSyncEngine } from './noteSync';
 
 const NotesContext = createContext(null);
+
+let notesApiPromise = null;
+
+function loadNotesApi() {
+  if (!notesApiPromise) {
+    notesApiPromise = import('../api/notesApi').catch((error) => {
+      notesApiPromise = null;
+      throw error;
+    });
+  }
+
+  return notesApiPromise;
+}
 
 function generateNoteId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -27,11 +39,43 @@ function sanitizeColor(color) {
   return isValidNoteColor(color) ? color : DEFAULT_NOTE_COLOR;
 }
 
+function markNoteLocallyChanged(note) {
+  return {
+    ...note,
+    syncState: note.remoteId ? 'pendingUpdate' : 'pendingCreate',
+    syncError: null,
+  };
+}
+
 export function NotesProvider({ children }) {
-  const [notes, setNotes] = useState([]);
+  const [allNotes, setAllNotes] = useState([]);
   const [hydrated, setHydrated] = useState(false);
   const [persistenceEnabled, setPersistenceEnabled] = useState(false);
   const hydratedNotesRef = useRef(null);
+  const allNotesRef = useRef([]);
+
+  const commitAllNotes = useCallback((updater) => {
+    const currentNotes = allNotesRef.current;
+    const nextNotes =
+      typeof updater === 'function' ? updater(currentNotes) : updater;
+
+    if (nextNotes === currentNotes) {
+      return currentNotes;
+    }
+
+    allNotesRef.current = nextNotes;
+    setAllNotes(nextNotes);
+    return nextNotes;
+  }, []);
+
+  const syncEngineRef = useRef(null);
+  if (!syncEngineRef.current) {
+    syncEngineRef.current = createNoteSyncEngine({
+      getNotes: () => allNotesRef.current,
+      commitNotes: commitAllNotes,
+      getApi: loadNotesApi,
+    });
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -42,7 +86,8 @@ export function NotesProvider({ children }) {
           return;
         }
         hydratedNotesRef.current = storedNotes;
-        setNotes(storedNotes);
+        allNotesRef.current = storedNotes;
+        setAllNotes(storedNotes);
         setPersistenceEnabled(ok);
         setHydrated(true);
       })
@@ -50,8 +95,10 @@ export function NotesProvider({ children }) {
         if (cancelled) {
           return;
         }
-        hydratedNotesRef.current = [];
-        setNotes([]);
+        const emptyNotes = [];
+        hydratedNotesRef.current = emptyNotes;
+        allNotesRef.current = emptyNotes;
+        setAllNotes(emptyNotes);
         setPersistenceEnabled(false);
         setHydrated(true);
       });
@@ -65,15 +112,37 @@ export function NotesProvider({ children }) {
     if (!hydrated || !persistenceEnabled) {
       return;
     }
-    if (notes === hydratedNotesRef.current) {
+    if (allNotes === hydratedNotesRef.current) {
       return;
     }
-    saveNotes(notes);
-  }, [hydrated, persistenceEnabled, notes]);
+    saveNotes(allNotes);
+  }, [hydrated, persistenceEnabled, allNotes]);
+
+  useEffect(() => {
+    if (!hydrated) {
+      return undefined;
+    }
+
+    syncEngineRef.current.requestSync();
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        syncEngineRef.current.requestSync();
+      }
+    });
+
+    return () => {
+      subscription.remove();
+    };
+  }, [hydrated]);
+
+  const visibleNotes = useMemo(
+    () => allNotes.filter((note) => note.syncState !== 'pendingDelete'),
+    [allNotes],
+  );
 
   const getNote = useCallback(
-    (id) => notes.find((note) => note.id === id) || null,
-    [notes],
+    (id) => visibleNotes.find((note) => note.id === id) || null,
+    [visibleNotes],
   );
 
   const createNote = useCallback(
@@ -94,67 +163,154 @@ export function NotesProvider({ children }) {
         pinned: Boolean(pinned),
         createdAt: now,
         updatedAt: now,
+        remoteId: null,
+        syncState: 'pendingCreate',
+        serverUpdatedAt: null,
+        syncError: null,
       };
 
-      setNotes((current) => [note, ...current]);
+      commitAllNotes((current) => [note, ...current]);
+      syncEngineRef.current.requestSync();
       return note;
     },
-    [],
+    [commitAllNotes],
   );
 
-  const updateNote = useCallback((id, changes = {}) => {
-    setNotes((current) =>
-      current.map((note) => {
-        if (note.id !== id) {
-          return note;
-        }
+  const updateNote = useCallback(
+    (id, changes = {}) => {
+      const previousNotes = allNotesRef.current;
 
-        const nextTitle =
-          typeof changes.title === 'string' ? changes.title : note.title;
-        const nextBody =
-          typeof changes.body === 'string' ? changes.body : note.body;
+      commitAllNotes((current) => {
+        let changed = false;
+        const nextNotes = current.map((note) => {
+          if (note.id !== id || note.syncState === 'pendingDelete') {
+            return note;
+          }
 
-        if (nextTitle === note.title && nextBody === note.body) {
-          return note;
-        }
+          const nextTitle =
+            typeof changes.title === 'string' ? changes.title : note.title;
+          const nextBody =
+            typeof changes.body === 'string' ? changes.body : note.body;
 
-        return {
-          ...note,
-          title: nextTitle,
-          body: nextBody,
-          updatedAt: Date.now(),
-        };
-      }),
-    );
-  }, []);
+          if (nextTitle === note.title && nextBody === note.body) {
+            return note;
+          }
 
-  const deleteNote = useCallback((id) => {
-    setNotes((current) => current.filter((note) => note.id !== id));
-  }, []);
+          changed = true;
+          return markNoteLocallyChanged({
+            ...note,
+            title: nextTitle,
+            body: nextBody,
+            updatedAt: Date.now(),
+          });
+        });
 
-  const togglePin = useCallback((id) => {
-    setNotes((current) =>
-      current.map((note) =>
-        note.id === id ? { ...note, pinned: !note.pinned } : note,
-      ),
-    );
-  }, []);
+        return changed ? nextNotes : current;
+      });
 
-  const setNoteColor = useCallback((id, color) => {
-    if (!isValidNoteColor(color)) {
-      return;
-    }
+      if (allNotesRef.current !== previousNotes) {
+        syncEngineRef.current.requestSync();
+      }
+    },
+    [commitAllNotes],
+  );
 
-    setNotes((current) =>
-      current.map((note) =>
-        note.id === id && note.color !== color ? { ...note, color } : note,
-      ),
-    );
-  }, []);
+  const deleteNote = useCallback(
+    (id) => {
+      const previousNotes = allNotesRef.current;
+
+      commitAllNotes((current) => {
+        let changed = false;
+        const nextNotes = current.map((note) => {
+          if (note.id !== id || note.syncState === 'pendingDelete') {
+            return note;
+          }
+
+          changed = true;
+          return {
+            ...note,
+            syncState: 'pendingDelete',
+            syncError: null,
+          };
+        });
+
+        return changed ? nextNotes : current;
+      });
+
+      if (allNotesRef.current !== previousNotes) {
+        syncEngineRef.current.requestSync();
+      }
+    },
+    [commitAllNotes],
+  );
+
+  const togglePin = useCallback(
+    (id) => {
+      const previousNotes = allNotesRef.current;
+
+      commitAllNotes((current) => {
+        let changed = false;
+        const nextNotes = current.map((note) => {
+          if (note.id !== id || note.syncState === 'pendingDelete') {
+            return note;
+          }
+
+          changed = true;
+          return markNoteLocallyChanged({
+            ...note,
+            pinned: !note.pinned,
+          });
+        });
+
+        return changed ? nextNotes : current;
+      });
+
+      if (allNotesRef.current !== previousNotes) {
+        syncEngineRef.current.requestSync();
+      }
+    },
+    [commitAllNotes],
+  );
+
+  const setNoteColor = useCallback(
+    (id, color) => {
+      if (!isValidNoteColor(color)) {
+        return;
+      }
+
+      const previousNotes = allNotesRef.current;
+
+      commitAllNotes((current) => {
+        let changed = false;
+        const nextNotes = current.map((note) => {
+          if (
+            note.id !== id ||
+            note.syncState === 'pendingDelete' ||
+            note.color === color
+          ) {
+            return note;
+          }
+
+          changed = true;
+          return markNoteLocallyChanged({
+            ...note,
+            color,
+          });
+        });
+
+        return changed ? nextNotes : current;
+      });
+
+      if (allNotesRef.current !== previousNotes) {
+        syncEngineRef.current.requestSync();
+      }
+    },
+    [commitAllNotes],
+  );
 
   const value = useMemo(
     () => ({
-      notes,
+      notes: visibleNotes,
       isHydrated: hydrated,
       getNote,
       createNote,
@@ -164,7 +320,7 @@ export function NotesProvider({ children }) {
       setNoteColor,
     }),
     [
-      notes,
+      visibleNotes,
       hydrated,
       getNote,
       createNote,

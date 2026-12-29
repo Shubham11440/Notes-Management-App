@@ -1,20 +1,26 @@
 import Note from '../models/Note.js';
 
 const ALLOWED_FIELDS = ['title', 'body', 'color', 'pinned'];
+const CREATE_FIELDS = [...ALLOWED_FIELDS, 'clientId'];
 const ALLOWED_COLORS = ['paper', 'sand', 'sage', 'clay', 'lilac', 'mist'];
 const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
+const CLIENT_ID_MAX_LENGTH = 128;
 
 function isValidObjectId(id) {
   return typeof id === 'string' && OBJECT_ID_PATTERN.test(id);
 }
 
-function validateNotePayload(payload, { requireAtLeastOneField = false } = {}) {
+function validateNotePayload(
+  payload,
+  { requireAtLeastOneField = false, allowClientId = false } = {},
+) {
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
     return { error: 'Request body must be a JSON object' };
   }
 
+  const allowedFields = allowClientId ? CREATE_FIELDS : ALLOWED_FIELDS;
   const keys = Object.keys(payload);
-  const unknownFields = keys.filter((key) => !ALLOWED_FIELDS.includes(key));
+  const unknownFields = keys.filter((key) => !allowedFields.includes(key));
 
   if (unknownFields.length > 0) {
     return { error: `Invalid field(s): ${unknownFields.join(', ')}` };
@@ -51,9 +57,18 @@ function validateNotePayload(payload, { requireAtLeastOneField = false } = {}) {
       if (typeof value !== 'boolean') {
         return { error: 'pinned must be a boolean' };
       }
+    } else if (key === 'clientId') {
+      if (typeof value !== 'string' || !value.trim()) {
+        return { error: 'clientId must be a non-empty string' };
+      }
+      if (value.trim().length > CLIENT_ID_MAX_LENGTH) {
+        return {
+          error: `clientId must be at most ${CLIENT_ID_MAX_LENGTH} characters`,
+        };
+      }
     }
 
-    data[key] = value;
+    data[key] = key === 'clientId' ? value.trim() : value;
   }
 
   return { data };
@@ -105,16 +120,40 @@ export async function getNoteById(req, res) {
 
 export async function createNote(req, res) {
   const payload = req.body === undefined ? {} : req.body;
-  const validation = validateNotePayload(payload);
+  const validation = validateNotePayload(payload, { allowClientId: true });
 
   if (validation.error) {
     return res.status(400).json({ status: 'error', message: validation.error });
   }
 
   try {
+    if (validation.data.clientId) {
+      const existingNote = await Note.findOne({
+        clientId: validation.data.clientId,
+      });
+
+      if (existingNote) {
+        return res.status(200).json({ status: 'success', data: existingNote });
+      }
+    }
+
     const note = await Note.create(validation.data);
     return res.status(201).json({ status: 'success', data: note });
   } catch (error) {
+    if (error?.code === 11000 && validation.data.clientId) {
+      try {
+        const existingNote = await Note.findOne({
+          clientId: validation.data.clientId,
+        });
+
+        if (existingNote) {
+          return res.status(200).json({ status: 'success', data: existingNote });
+        }
+      } catch (lookupError) {
+        return handleControllerError(res, lookupError);
+      }
+    }
+
     return handleControllerError(res, error);
   }
 }
@@ -135,7 +174,7 @@ export async function updateNote(req, res) {
 
   try {
     const note = await Note.findByIdAndUpdate(id, validation.data, {
-      new: true,
+      returnDocument: 'after',
       runValidators: true,
     });
 
@@ -165,7 +204,7 @@ export async function patchNote(req, res) {
 
   try {
     const note = await Note.findByIdAndUpdate(id, validation.data, {
-      new: true,
+      returnDocument: 'after',
       runValidators: true,
     });
 
