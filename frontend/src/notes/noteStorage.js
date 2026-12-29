@@ -3,6 +3,8 @@ import { DEFAULT_NOTE_COLOR, isValidNoteColor } from './noteColors';
 
 export const NOTES_STORAGE_KEY = '@notes-management/notes';
 
+const SYNC_STATES = ['synced', 'pendingCreate', 'pendingUpdate'];
+
 let writeQueue = Promise.resolve();
 
 function isValidTimestamp(value) {
@@ -29,6 +31,18 @@ function normalizeNote(rawNote) {
       ? rawNote.updatedAt
       : now;
   const updatedAt = hasUpdatedAt ? rawNote.updatedAt : createdAt;
+  const remoteId =
+    typeof rawNote.remoteId === 'string' && rawNote.remoteId.trim()
+      ? rawNote.remoteId.trim()
+      : null;
+  const syncState = SYNC_STATES.includes(rawNote.syncState)
+    ? rawNote.syncState
+    : remoteId
+      ? 'synced'
+      : 'pendingCreate';
+  const serverUpdatedAt = isValidTimestamp(rawNote.serverUpdatedAt)
+    ? rawNote.serverUpdatedAt
+    : null;
 
   return {
     id: rawNote.id,
@@ -40,6 +54,9 @@ function normalizeNote(rawNote) {
     pinned: typeof rawNote.pinned === 'boolean' ? rawNote.pinned : false,
     createdAt,
     updatedAt,
+    remoteId,
+    syncState,
+    serverUpdatedAt,
   };
 }
 
